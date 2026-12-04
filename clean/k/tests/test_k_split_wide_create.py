@@ -8,6 +8,7 @@ kernels). CPU only; compiled with the first available C++ compiler (as test_k_ru
   (k_stagew4_e4) always is;
 - the options: the default prepares the phases, k_split_wide=off prepares none of them.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -41,7 +42,6 @@ def fixture():
     if "fx" not in _S:
         root = tempfile.mkdtemp(prefix="wg_split_create_", dir=os.environ.get("WG_TEST_TMP"))
         sets = os.path.join(CLEAN, "dx12", "kernel_sets.json")
-        import json
         with open(sets) as f:
             ks = json.load(f)
         names = {n: co for key in ks for n, co in ks[key]}
@@ -69,6 +69,11 @@ def create(options="", fails=(), badsig=()):
         else:
             out[key] = rest
     return out
+
+
+def write_text(path, text):
+    with open(path, "w") as f:
+        f.write(text)
 
 
 def tearDownModule():
@@ -121,6 +126,36 @@ class TestSplitWideCreate(unittest.TestCase):
         self.assertNotIn("CreateComputePipelineState", got["error"])
         self.assertEqual(self.phases(got, "launched"), [])
         self.assertEqual(got["notes"].count("takes the one launch (k_stagew4_"), 2, got["notes"])
+
+    def test_a_phase_port_signature_is_checked_by_default(self):
+        """A phase port with another argument signature refuses create before anything is prepared or launched: the default's
+        fallback is for a refused pipeline only. With the option set or off, this check is not made."""
+        victims = self.phases(create())
+        self.assertEqual(len(victims), 12, victims)
+        for victim in victims:
+            with self.subTest(victim=victim):
+                got = create(badsig=[victim])
+                self.assertEqual(got["created"], "0")
+                self.assertIn(victim + " has another argument signature than s184:p19.b32,p,p,p,p,p", got["error"])
+                self.assertEqual(got["prepared"], [])
+                self.assertEqual(got["launched"], {})
+        for opt in ("k_split_wide=e4,d4", "k_split_wide=off"):
+            self.assertNotIn("argument signature", create(opt, badsig=victims)["error"])
+
+    def test_a_phase_port_missing_from_the_manifest_is_fatal(self):
+        path = os.path.join(fixture()[1], "dx12", "manifest.json")
+        with open(path) as f:
+            full = f.read()
+        self.addCleanup(write_text, path, full)
+        for victim in ("k_split_e4_wo", "k_split_d4_expand"):
+            with self.subTest(victim=victim):
+                kernels = [k for k in json.loads(full)["kernels"] if k["name"] != victim]
+                write_text(path, json.dumps({"kernels": kernels}))
+                got = create()
+                self.assertEqual(got["created"], "0")
+                self.assertIn("the D3D12 build has no port of " + victim, got["error"])
+                self.assertEqual(got["prepared"], [])
+                self.assertEqual(got["launched"], {})
 
     def test_a_rejected_one_launch_pipeline_is_fatal(self):
         for victim in ("k_stagew4_e4", "k_stage_e2"):

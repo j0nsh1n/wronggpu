@@ -146,7 +146,8 @@ against the unchanged HIP reference hashes (kernels line `split_wide=e4,d4`); a 
 form, create retries it with the stages on their one launches (then, as for `k_split`, without the stage m split) and, when a
 retry passes, keeps that form and says so in one note of create; when every retry fails, create refuses. With
 `k_split_wide` unset, a phase kernel the driver rejects sends only its stage back to the one launch, with a note; with the
-option set it refuses create. A split scratch that cannot be allocated refuses create (`k_split_wide=off` is the way back).
+option set it refuses create. Also with it unset, a phase port with another argument signature refuses create before any
+kernel is prepared (as a phase port the manifest lacks does, set or unset). A split scratch that cannot be allocated refuses create (`k_split_wide=off` is the way back).
 The scratch (3 MiB per context) is allocated at create. `k_split_wide_test=order` (developer builds) launches W2 before W1 so a card run can show the
 split ran.
 

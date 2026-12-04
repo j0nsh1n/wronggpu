@@ -895,14 +895,23 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   if (!dev_->sync()) return dfail();
   // the native device prepares (loads, verifies and compiles) every kernel this context can select now: a missing or
   // corrupt shader fails create here, not at the first frame
-  // (k_split_wide's phase kernels included, as k_split's: k_split_wide=off is the way back)
+  // (k_split_wide's phase kernels included, as k_split's, with one exception: with k_split_wide unset, a phase pipeline
+  // that fails to prepare, refused or from a missing or damaged shader file, sends its stage back to the one launch with
+  // a note; k_split_wide=off is the way back)
   if (c.backend == 3) {
+    auto wide_phase = [](const std::string& k) {
+      return k.compare(0, 8, "k_split_") == 0 && k.size() > 10 && (k[8] == 'e' || k[8] == 'd') && k[9] == '4';
+    };
+    // checked before the loop, so that the default's fallback in it never takes a phase port that is unavailable or has
+    // another argument signature for a refused pipeline
+    if (split_wide_default_)
+      for (const std::string& k : d3d12_kernels())
+        if (wide_phase(k) && !dev_->require_d3d12_port(k, "s184:p19.b32,p,p,p,p,p")) return dfail();
     for (const std::string& k : d3d12_kernels()) {
       if (dev_->prepare(k)) continue;
       // the default split wide stages are an optimisation too: a refused phase pipeline sends its stage back to the one launch
       // (k_stagew4_<stage>, prepared in this loop; the same bytes); an explicit k_split_wide keeps the refusal
-      const bool wide_phase = k.compare(0, 8, "k_split_") == 0 && k.size() > 10 && (k[8] == 'e' || k[8] == 'd') && k[9] == '4';
-      if (split_wide_default_ && wide_phase) {
+      if (split_wide_default_ && wide_phase(k)) {
         const std::string stage = k.substr(8, 2);
         if (!split_wide_on(stage)) continue;
         split_wide_list_ = split_wide_list_ == stage ? std::string() : stage == "e4" ? "d4" : "e4";
@@ -981,7 +990,8 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
 //   table can give (clean/k/dx12/gen_k_smx_selfcheck.py, bound to the shader sources by smx_selfcheck_digest.py).
 // The mix form is used when its probe and all its cases match; else the round-to-odd ports when theirs all match (one
 // note of create); else create fails, naming the first case that differs. Every kernel the context can select is
-// prepared at create (KRuntime::create, Device::prepare): a missing or corrupt shader fails create.
+// prepared at create (KRuntime::create, Device::prepare): a missing or corrupt shader fails create, except where a default
+// falls back with a note (k_split_wide's phase kernels and k_stage2_e0_mr go back to their one-launch kernels).
 // Test hook (developer builds only, WG_DEV_DIAGNOSTICS): runtime option k_smx_test = mix_fail (the mix form counts as
 // failed), both_fail (both forms count as failed), rodd_unchecked (the round-to-odd ports without the check; for the
 // frame test's negative control), split_fail (the split form of stage m counts as failed, so create takes the one
