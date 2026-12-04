@@ -1,10 +1,11 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 """KRuntime::create on the native D3D12 backend with the k_split_wide default, against a fake device
 (clean/k/tests/k_split_wide_create_test.cpp: no memory, no arithmetic, a pipeline-preparation failure forced for named
 kernels). CPU only; compiled with the first available C++ compiler (as test_k_runtime_tables.py), skipped without one.
 
-- a rejected pipeline is fatal at create, before anything is launched, for a phase kernel (k_split_e4_* or k_split_d4_*)
-  as for a one-launch kernel (k_stagew4_e4), as stage m's k_split phases are: k_split_wide=off is the way back;
+- with the default, a rejected phase kernel (k_split_e4_* or k_split_d4_*) sends only its stage back to the one launch, with a
+  note; with an explicit k_split_wide it is fatal at create, before anything is launched, as a rejected one-launch kernel
+  (k_stagew4_e4) always is;
 - the options: the default prepares the phases, k_split_wide=off prepares none of them.
 """
 import os
@@ -94,13 +95,32 @@ class TestSplitWideCreate(unittest.TestCase):
         self.assertEqual(self.phases(got, "launched"), [])
         self.assertTrue(got["launched"].get("k_stagew4_e4"))
 
-    def test_a_rejected_phase_pipeline_is_fatal(self):
+    def test_a_rejected_phase_pipeline_is_fatal_with_the_option(self):
         for victim in ("k_split_e4_wo", "k_split_d4_attn__rodd", "k_split_d4_expand"):
             with self.subTest(victim=victim):
-                got = create("", [victim])
+                got = create("k_split_wide=e4,d4", [victim])
                 self.assertEqual(got["created"], "0")
                 self.assertIn("CreateComputePipelineState(" + victim, got["error"])
                 self.assertEqual(got["launched"], {})
+
+    def test_a_rejected_phase_pipeline_falls_back_by_default(self):
+        """This harness's device never passes the softmax self-check, so create ends there: the fallback shows as a create that got
+        past the kernel preparation with the note, the refused stage's phases never launched and the other stage's still launched."""
+        for victim, stage, other in (("k_split_e4_wo", "e4", "d4"), ("k_split_d4_attn__rodd", "d4", "e4"),
+                                     ("k_split_d4_expand", "d4", "e4")):
+            with self.subTest(victim=victim):
+                got = create("", [victim])
+                self.assertNotIn("CreateComputePipelineState", got["error"])
+                self.assertIn(victim + " refused", got["notes"])
+                self.assertIn("stage " + stage + " takes the one launch (k_stagew4_" + stage + ")", got["notes"])
+                launched = self.phases(got, "launched")
+                self.assertFalse([k for k in launched if k.startswith("k_split_" + stage + "_")], launched)
+                self.assertTrue([k for k in launched if k.startswith("k_split_" + other + "_")], launched)
+                self.assertTrue(got["launched"].get("k_stagew4_" + stage))
+        got = create("", ["k_split_e4_", "k_split_d4_"])
+        self.assertNotIn("CreateComputePipelineState", got["error"])
+        self.assertEqual(self.phases(got, "launched"), [])
+        self.assertEqual(got["notes"].count("takes the one launch (k_stagew4_"), 2, got["notes"])
 
     def test_a_rejected_one_launch_pipeline_is_fatal(self):
         for victim in ("k_stagew4_e4", "k_stage_e2"):

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 // The bridge between hlsl_emu.h (the D3D12 ports' kernel text compiled as C++) and the lane emulator of the HIP kernels
 // (clean/kernels/emu/wg_emu.cpp). Test-only; never shipped. WrongGPU's own code.
 #include <cstdio>

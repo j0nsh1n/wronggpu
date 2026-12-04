@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 """Model K's narrow stage e0 with the merge's K loop kept as a loop (k_stage2_e0_mr: KB_MERGE_ROLL = 1, KB_MERGE_STEP = 1,
 hlsl/k_block.hlsli), on the CPU: the kernel text run by the emulation of clean/dx12/emu against k_stage2_e0 on the same inputs, bytewise.
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 // Host emulation of the D3D12 ports' platform layer (test-only; never shipped). WrongGPU's own code.
 //
 // hlsl_emu.py compiles a kernel file of clean/dx12 or clean/k/dx12 as C++ against this header, which stands in for

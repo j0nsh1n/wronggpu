@@ -461,6 +461,9 @@ const char* KRuntime::timing_info() {
 bool KRuntime::alloc(DevPtr* p, size_t bytes, bool zero) {
   bytes = std::max<size_t>(bytes, 256);
   if (!alloc_(p, bytes)) return fail("model K: device memory (" + std::to_string(bytes >> 20) + " MiB): " + dev_->err());
+  // the stage, input and output kernels mask their 16-byte loads and stores to the whole address (KB_LD_A16, KW_LD_A16,
+  // k_frame.hlsli kio_texel): a base that is not 16-byte aligned would read the wrong bytes without an error
+  if (*p & 15) return fail("model K: device memory at " + std::to_string(*p) + " is not 16-byte aligned");
   if (zero && !measure_only_ && !dev_->memset(*p, 0, bytes)) return dfail();
   return true;
 }
@@ -681,6 +684,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       }
     }
     split_wide_list_ = c.backend == 3 ? list : std::string();
+    split_wide_default_ = !split_wide_list_.empty() && ksw.empty();
   }
   // k_split_wide_test=order (developer builds only, test hook): W2 is launched before W1 (it reads the H scratch before
   // this frame's W1 wrote it), so a split stage's output must differ: the card's negative control that the split ran
@@ -895,6 +899,17 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   if (c.backend == 3) {
     for (const std::string& k : d3d12_kernels()) {
       if (dev_->prepare(k)) continue;
+      // the default split wide stages are an optimisation too: a refused phase pipeline sends its stage back to the one launch
+      // (k_stagew4_<stage>, prepared in this loop; the same bytes); an explicit k_split_wide keeps the refusal
+      const bool wide_phase = k.compare(0, 8, "k_split_") == 0 && k.size() > 10 && (k[8] == 'e' || k[8] == 'd') && k[9] == '4';
+      if (split_wide_default_ && wide_phase) {
+        const std::string stage = k.substr(8, 2);
+        if (!split_wide_on(stage)) continue;
+        split_wide_list_ = split_wide_list_ == stage ? std::string() : stage == "e4" ? "d4" : "e4";
+        notes_ += (notes_.empty() ? "" : "\n") + std::string("model K: ") + k + " refused (" + dev_->err() + "); stage " + stage +
+                  " takes the one launch (k_stagew4_" + stage + "), output unchanged";
+        continue;
+      }
       // the default rolled e0 is an optimisation: a driver that refuses its pipeline gets the plain e0 (prepared in this loop)
       if (!(e0_mr_default_ && k == "k_stage2_e0_mr")) return dfail();
       e0_mr_ = false;
@@ -1585,6 +1600,8 @@ bool KRuntime::frame(const WgRtFrame& fr, const FrameIo* io) {
   DevPtr cin = io && io->color ? io->color : color_, din = io && io->depth ? io->depth : depth_;
   DevPtr min_ = io && io->motion ? io->motion : motion_;
   if (native_direct_) cin = din = min_ = 0;
+  // the colour loads mask the address to 16 bytes (8 for KIO_C16): an interior pointer from the caller would read the wrong texels
+  if (cin & 15) return fail("model K: the colour input at " + std::to_string(cin) + " is not 16-byte aligned");
   // input_copy (io->raw_inputs): the interop's copies of the game's textures in pitched rows, read directly (KIO_C16:
   // RGBA16F colour, not divided by pi: K applies kappa; R32F depth; KIO_M16: FP16 motion of motion_channels channels
   // with m = ms r + mo applied on load, as input_convert would have written it)

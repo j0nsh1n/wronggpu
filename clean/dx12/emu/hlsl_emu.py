@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 """Host emulation of D3D12 kernel text (test-only; never shipped). WrongGPU's own code.
 
 build(source, names) compiles the @wg-kernel declarations `names` of one .hlsl file (clean/dx12/kernels or

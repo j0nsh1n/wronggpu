@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 """Model K's phase-split forms of the wide stages e4 and d4 (clean/k/dx12/kernels/k_block_split_wide.hlsl, runtime
 option k_split_wide) on the CPU: the kernel text run by the emulation of clean/dx12/emu, against the one-launch kernels
 the runtime replaces (k_stagew4_e4 / _d4 of k_block_wide.hlsl) run the same way, and against the NumPy reference.

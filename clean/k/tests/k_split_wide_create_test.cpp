@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 // Test aid for clean/k/tests/test_k_split_wide_create.py: KRuntime::create on the native D3D12 backend (3) against a fake
 // device that holds no memory and computes nothing (every download is zeros), with a pipeline-preparation failure forced for
 // the kernels named on the command line. Prints the result of create, its error and notes, and the kernels launched.

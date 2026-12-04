@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 // Phase-split forms of model K's wide encoder and decoder stages (k_stagew4_e4 / _d4), the way
 // k_block_split.hlsl splits stage m. WrongGPU's own code. D3D12 only: the same arithmetic as the one-launch kernels
 // (kernels/k_block_wide.hlsl, hlsl/k_wide.hlsli; HIP: k_block_wide.co), whose one workgroup of 4 NG waves per window runs
