@@ -144,10 +144,10 @@ one launches; `e4` or `d4` alone: that stage; other devices: the one launch). Th
 against the unchanged HIP reference hashes (kernels line `split_wide=e4,d4`); a stage with more than 24 windows
 (`k_stagew2_e4`, `k_stagew2_d4`: 4K output and some ultrawide frames) keeps its one launch. If the self-check fails on the split
 form, create retries it with the stages on their one launches (then, as for `k_split`, without the stage m split) and, when a
-retry passes, keeps that form and says so in one note of create; when every retry fails, create refuses. A phase kernel the
-driver rejects, or a split scratch that cannot be allocated, refuses create, as `k_split`'s phases do (`k_split_wide=off` is
-the way back). The scratch (3 MiB per
-context) is allocated at create. `k_split_wide_test=order` (developer builds) launches W2 before W1 so a card run can show the
+retry passes, keeps that form and says so in one note of create; when every retry fails, create refuses. With
+`k_split_wide` unset, a phase kernel the driver rejects sends only its stage back to the one launch, with a note; with the
+option set it refuses create. A split scratch that cannot be allocated refuses create (`k_split_wide=off` is the way back).
+The scratch (3 MiB per context) is allocated at create. `k_split_wide_test=order` (developer builds) launches W2 before W1 so a card run can show the
 split ran.
 
 ## Close approximations (runtime option `k_approx`, opt-in)
