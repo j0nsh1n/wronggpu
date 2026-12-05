@@ -47,15 +47,16 @@ class TestKOptionText(unittest.TestCase):
         self.assertIn('"; k_h16 ignored (none or a comma list of the stages ', m.group(1))
         self.assertEqual(src.count('option(c, "k_h16")'), 1)
         self.assertEqual(src.count("h16_ = kh;"), 1)
-        self.assertEqual(re.findall(r'approx_note_ \+= std::string\("; (k_h16|k_f8)="\)', src), ["k_h16", "k_f8"])
-        # k_f8 (the FP8 __q stage kernels) likewise
-        self.assertIn('option(c, "k_f8")', m.group(1))
-        self.assertEqual(src.count('option(c, "k_f8")'), 1)
-        self.assertEqual(src.count("f8d_ = kf8;"), 1)
+        self.assertEqual(re.findall(r'approx_note_ \+= std::string\("; (k_h16)="\)', src), ["k_h16"])
         with open(os.path.join(ROOT, "clean", "k", "runtime", "runtime_k.h"), encoding="utf-8") as f:
-            hdr = f.read()
-        self.assertIn("std::string h16_;", hdr)
-        self.assertIn("std::string f8d_;", hdr)
+            self.assertIn("std::string h16_;", f.read())
+
+    def test_removed_fast_options_are_not_read(self):
+        """k_f8 (FP8 stage kernels) and k_ft (tuned filter table) were removed: the runtime reads neither key."""
+        with open(os.path.join(ROOT, "clean", "k", "runtime", "runtime_k.cpp"), encoding="utf-8") as f:
+            src = f.read()
+        for key in ('"k_f8"', '"k_ft"'):
+            self.assertNotIn(key, src)
 
     def test_k_mode_line_wording(self):
         """The front end's K mode line (clean/runtime/interop/backend.cpp) names the default as the standard path and an

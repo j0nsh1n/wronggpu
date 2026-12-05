@@ -180,12 +180,10 @@ float blob_h(const std::vector<uint8_t>& b, size_t off, size_t i) {
 }
 // largest k with m 2^k <= 448 (m > 0, finite)
 int fit448(double m) { return (int)std::floor(std::log2(448.0 / m)); }
-// The FP8 data of stage s from its FP16 blob. Scales (k_block8.h "Scales"): weights by the largest power of two
-// that keeps them <= 448; n unscaled; a unscaled and saturated at +-448 on D3D12; h 2^1 (capped at 440 by Hs).
-// When quantized_bounds is true (native D3D12 k_f8), n uses the 1.225 subnormal norm bound and v/z use worst-case
-// bounds over the E4M3-quantized operands so v_cvt_pk_fp8_f32 stays <= 448 without per-element clamps in the attention
-// loops; HIP keeps quantized_bounds=false so its existing scale calculation is unchanged.
-F8Stage fp8_stage(const KStageInfo& s, const std::vector<uint8_t>& blob, bool quantized_bounds = true) {
+// The FP8 data of stage s (e0, e1, d1 or d0) from its FP16 blob. Scales (k_block8.h "Scales"): weights by the largest
+// power of two that keeps them <= 448; n unscaled (|n_c| <= |g1_c|); v by the bound |v_j| <= sum_c |Wv_jc| |g1_c|;
+// z by its bound (fixed mixing: max_t sum_s |M_ts| times v's; softmax: v's); a unscaled and clamped at 448; h 2^1.
+F8Stage fp8_stage(const KStageInfo& s, const std::vector<uint8_t>& blob) {
   F8Stage r;
   const StageSec sec = stage_sections(s);
   const BlockSec bs = block_sections(s);
@@ -196,9 +194,7 @@ F8Stage fp8_stage(const KStageInfo& s, const std::vector<uint8_t>& blob, bool qu
     for (size_t i = 0; i < n; ++i) m = std::max(m, (double)std::fabs(blob_h(blob, off, i)));
     return m;
   };
-  const double norm_bound = quantized_bounds ? 1.225 : 1.0;  // max |x * f16(rsqrt(f16(x^2)))| over finite FP16 is 1.22461
-  constexpr double kSumHeadroom = 1.0001;                    // FP32 WMMA accumulation rounding headroom over <= 64 terms
-  std::vector<double> g1(C), g1q(C);
+  std::vector<double> g1(C);
   double g1max = 0;
   for (size_t c = 0; c < C; ++c) g1max = std::max(g1max, g1[c] = std::fabs(blob_h(blob, blk + bs.g1, c)));
   // v: tile (head hd, ct, kt) of the qkv section, B layout: lane l = column j % 16 + 16 hh, element e = channel
@@ -217,7 +213,7 @@ F8Stage fp8_stage(const KStageInfo& s, const std::vector<uint8_t>& blob, bool qu
       }
       bv = std::max(bv, row);
     }
-  bv *= norm_bound;
+  bv *= 1.01;  // |x r| <= 1 up to the FP16 roundings of s and r
   double rm = 0, mmax = 0;
   if (s.fixed)
     for (size_t t = 0; t < H * 64; ++t) {
@@ -233,57 +229,10 @@ F8Stage fp8_stage(const KStageInfo& s, const std::vector<uint8_t>& blob, bool qu
   for (double v : {g1max, wvmax, bv, wo, w1, w2})
     if (!std::isfinite(v) || v <= 0) return r.why = "weights not finite or all zero", r;
   if (s.fixed && (!std::isfinite(rm) || rm <= 0)) return r.why = "mixing matrix not finite or zero", r;
-  if (s.fixed && norm_bound * g1max >= 448.0) return r.why = "|g1| >= 448", r;
-  for (size_t c = 0; c < C; ++c) g1q[c] = e4m3_value(fp8_encode(std::min(448.0, norm_bound * g1[c])));
-  int kv = s.fixed ? fit448(std::max(bv, wvmax)) : 0;
-  const int km = s.fixed ? fit448(mmax) : 0;
-  const int kpv = fit448(bv);
-  int kz = fit448(s.fixed ? rm * bv : bv);
-  if (quantized_bounds) {
-    if (s.fixed) {
-      auto eval_av_max = [&](int k) {
-        double mx = 0;
-        for (size_t hd = 0; hd < H; ++hd)
-          for (size_t j = 0; j < 32; ++j) {
-            double row = 0;
-            const size_t ct = j / 16;
-            for (size_t c = 0; c < C; ++c) {
-              const size_t kt = c / 16, hh = (c % 16) / 8, e = c % 8;
-              const size_t tile = hd * QKV * 2 * KT + (QKV - 1) * 2 * KT + ct * KT + kt;
-              const double w = std::fabs(blob_h(blob, blk + bs.qkv, tile * 256 + (j % 16 + 16 * hh) * 8 + e));
-              row += e4m3_value(fp8_encode(std::ldexp(w, k))) * g1q[c];
-            }
-            mx = std::max(mx, row);
-          }
-        return mx;
-      };
-      double av_max = eval_av_max(kv);
-      while (kv > -30 && av_max * kSumHeadroom > 448.0) av_max = eval_av_max(--kv);
-      if (av_max * kSumHeadroom > 448.0) return r.why = "quantized v exceeds 448", r;
-      const double vq_max = e4m3_value(fp8_encode(std::min(448.0, av_max * kSumHeadroom)));
-      double rmq = 0;
-      for (size_t t = 0; t < H * 64; ++t) {
-        double row = 0;
-        for (size_t k = 0; k < 64; ++k) {
-          const double m = std::fabs(blob_h(blob, blk + bs.mix, t * 64 + k));
-          row += e4m3_value(fp8_encode(std::ldexp(m, km)));
-        }
-        rmq = std::max(rmq, row);
-      }
-      if (vq_max <= 0 || rmq <= 0) return r.why = "quantized weights underflowed", r;
-      const double az_max = vq_max * rmq * kSumHeadroom;
-      kz = kv + km + fit448(az_max);
-      while (std::ldexp(az_max, kz - kv - km) > 448.0) --kz;
-    } else {
-      const double vq_max = e4m3_value(fp8_encode(std::min(448.0, std::ldexp(bv, kpv))));
-      if (vq_max > 0) {
-        const double az_max = vq_max * 273.0 * kSumHeadroom;
-        kz = kpv + 8 + fit448(az_max);
-        while (std::ldexp(az_max, kz - kpv - 8) > 448.0) --kz;
-      }
-    }
-  }
-  const int ko = fit448(wo), k1 = fit448(w1), k2 = fit448(w2), kh = 1;
+  if (s.fixed && 1.01 * g1max >= 448.0) return r.why = "|g1| >= 448", r;
+  const int kv = s.fixed ? fit448(std::max(bv, wvmax)) : 0, km = s.fixed ? fit448(mmax) : 0;
+  const int kpv = fit448(bv), kz = fit448(s.fixed ? rm * bv : bv), ko = fit448(wo), k1 = fit448(w1),
+            k2 = fit448(w2), kh = 1;
   const int m = kh - k1;
   r.q.pv = std::ldexp(1.0f, kpv);
   r.q.sz = s.fixed ? std::ldexp(1.0f, kz - kv - km) : std::ldexp(1.0f, kz - kpv - 8);
@@ -679,18 +628,11 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
       if (!h16_asked_) approx_note_ += "; k_h16 ignored (none or a comma list of the stages e1, e0, d0, d1, e2, d2, e3, d3)";
       else if (kh != "none") h16_ = kh;
     }
-    // k_f8 (default off; on top of k_h16): the stages whose stage kernel also runs the FP8 products (__q)
-    const std::string kf8 = option(c, "k_f8");
-    if (!kf8.empty()) {
-      f8_asked_ = kf8 == "none" || k_h16_list_ok(kf8);
-      if (!f8_asked_) approx_note_ += "; k_f8 ignored (none or a comma list of the stages e1, e0, d0, d1, e2, d2, e3, d3)";
-      else if (kf8 != "none") f8d_ = kf8;
-    }
   } else {
     // The options that go with k_approx are not read without it: the exact path runs as before, and a value that asks
     // for something is ignored with a note. Another device refuses it, as it refuses k_approx.
     std::string unused;
-    for (const char* key : {"k_out", "k_h16", "k_f8"}) {
+    for (const char* key : {"k_out", "k_h16"}) {
       const std::string v = option(c, key);
       if (v.empty() || v == "none" || v == "off") continue;
       if (c.backend != 3) return fail(std::string("model K: ") + key + " runs on the native D3D12 device only");
@@ -785,7 +727,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   // the game keeps its own upscaler: there is no HIP route in a game).
   if (c.backend == 3) {
     if (!options_ok_direct()) return false;
-    h16_resolve();  // Resolve both precision options before checking ports or allocating FP8 weights.
+    h16_resolve();  // k_h16: only the stages whose __h port this build has (before the mandatory list below)
     const std::string missing = d3d12_missing();
     if (!missing.empty()) return fail("model K: the D3D12 build has no port of " + missing);
   }
@@ -809,20 +751,9 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
     if (b.empty()) return fail("model K: " + e);
     if (b.size() != k_stage_blob_bytes(s)) return fail(std::string("model K: blob size of stage ") + s.name);
     if (f8_ && std::find(f8stages_.begin(), f8stages_.end(), s.name) != f8stages_.end()) {
-      F8Stage f8 = fp8_stage(s, b, false);
+      F8Stage f8 = fp8_stage(s, b);
       if (f8.why.empty()) f8data_[s.name] = std::move(f8);
       else f8why_ += std::string(" ") + s.name + ":" + f8.why;
-    } else if (f8d_on(s.name)) {  // k_f8 (D3D12 Fast): native quantized-bound FP8 data; refused stages keep __h
-      F8Stage f8 = fp8_stage(s, b, true);
-      if (f8.why.empty()) {
-        f8data_[s.name] = std::move(f8);
-      } else {
-        f8_left_ += std::string("; ") + s.name + " stays without FP8 (" + f8.why + ")";
-        std::string kept8;
-        for (const FastStage& t : kFastStages)
-          if (std::strcmp(t.name, s.name) != 0 && f8d_on(t.name)) kept8 += (kept8.empty() ? "" : ",") + std::string(t.name);
-        f8d_ = kept8;
-      }
     }
     blobs_[s.name] = std::move(b);
   }
@@ -846,7 +777,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
   if (!f16_ && (c.backend == 2 || c.backend == 3)) {
     for (const char* name : {"e0", "e1", "d1", "d0"}) {
       const KStageInfo& st = *k_stage(name);
-      if ((f8_ && f8data_.count(name)) || (st.head && !compact_head_)) continue;
+      if (f8data_.count(name) || (st.head && !compact_head_)) continue;
       const std::string kernel = std::string("k_stage2_") + name + (st.head ? "_hp" : "");
       if (!dev_->require_d3d12_port(kernel, st.head ? "s184:p19.b32,p,p,p" : "s184:p19.b32,p")) return dfail();
       if (c.backend == 3 && std::strcmp(name, "d1") == 0 &&
@@ -856,12 +787,6 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
         const char* sig = st.head ? "s184:p19.b32,p,p,p" : "s184:p19.b32,p";
         if (!dev_->require_d3d12_port(kernel + "__h", sig)) return dfail();
         if (std::strcmp(name, "d1") == 0 && !dev_->require_d3d12_port(kernel + "__rodd__h", sig)) return dfail();
-      }
-      // k_f8: the __q ports take the twin's arguments and KF8Params
-      if (f8d_on(name)) {
-        const char* sig = st.head ? "s184:p19.b32,p,p,p,s104:p8.b40" : "s184:p19.b32,p,s104:p8.b40";
-        if (!dev_->require_d3d12_port(kernel + "__q", sig)) return dfail();
-        if (std::strcmp(name, "d1") == 0 && !dev_->require_d3d12_port(kernel + "__rodd__q", sig)) return dfail();
       }
       const auto& weight = blobs_.at(name);
       std::vector<uint8_t> compact;
@@ -881,8 +806,6 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
     const std::string k = s.kernel;
     if (!dev_->require_d3d12_port(k + "__h", "s184:p19.b32") ||
         !dev_->require_d3d12_port(k + "__rodd__h", "s184:p19.b32")) return dfail();
-    if (f8d_on(s.name) && (!dev_->require_d3d12_port(k + "__q", "s184:p19.b32,s104:p8.b40") ||
-                           !dev_->require_d3d12_port(k + "__rodd__q", "s184:p19.b32,s104:p8.b40"))) return dfail();
   }
   for (auto& kv : f8data_) {  // network=fused8: the FP8 weights and FP32 biases; device pointers into KF8Params
     DevPtr p;
@@ -953,13 +876,10 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
     for (const std::string& k : d3d12_kernels())
       if (!dev_->prepare(k)) return dfail();
     prepared_ = true;
-    // Pipeline refusals can change which stages keep their __h or __q forms.
+    // Pipeline refusals can change which stages keep their __h form.
     if (h16_asked_)
       approx_note_ += std::string("; k_h16=") + (h16_.empty() ? "none" : h16_) +
                       " (FP16-accumulating network stages, with k_approx)" + h16_left_;
-    if (f8_asked_)
-      approx_note_ += std::string("; k_f8=") + (f8d_.empty() ? "none" : f8d_) +
-                      " (FP8 matrix products on the k_h16 stages, with k_approx)" + f8_left_;
   }
   // the create-time self-check. A split stage m (k_split=m) that fails it is not a refusal: stage m takes the one launch
   // (k_split=off's path: the same bytes, the same reference hashes), the self-check runs again on that path, and create
@@ -984,8 +904,7 @@ bool KRuntime::create(const WgRtConfig& c, Device* dev, AllocFn alloc_fn, bool e
     err_.clear();
   }
   if (approx_a1_ || approx_a2_) {
-    std::string fast = h16_.empty() ? "" : "k_h16";
-    if (!f8d_.empty()) fast += ", k_f8";  // f8d_ only names stages that h16_ names too
+    const std::string fast = h16_.empty() ? "" : "k_h16";
     approx_note_ = k_approx_lead(approx_a1_, approx_a2_, fast) + approx_note_;
   }
   if (!approx_note_.empty()) notes_ += (notes_.empty() ? "" : "\n") + approx_note_;
@@ -1269,8 +1188,6 @@ std::string KRuntime::stage_kernel(const std::string& k, const char* stage) cons
   const bool softmax = std::strcmp(stage, "e0") != 0 && std::strcmp(stage, "e1") != 0 && std::strcmp(stage, "d0") != 0;
   const std::string kernel = smx_rodd_ && softmax ? k + "__rodd" : k;
   if (!h16_on(stage)) return kernel;
-  // k_f8 (Fast): the stage's __q form (the __h form plus the FP8 products)
-  if (f8d_on(stage)) return kernel + "__q";
   // k_h16 (Fast): the stage's __h form
   return kernel + "__h";
 }
@@ -1279,7 +1196,7 @@ std::string KRuntime::stage_kernel(const std::string& k, const char* stage) cons
 // has it (a shader set from before the __h ports is not an error: the stage runs the standard kernel, said in a note); d0 has
 // a compact-head form only (k_head=full keeps d0 on k_stage2_d0_hidden). The note names the effective list.
 void KRuntime::h16_resolve() {
-  if (h16_.empty() && f8d_.empty()) return;
+  if (h16_.empty()) return;
   const std::map<std::string, std::string> co = d3d12_manifest();
   const auto has = [&](const std::string& k, const char* module = "k_block.co") {
     const auto it = co.find(k);
@@ -1310,30 +1227,6 @@ void KRuntime::h16_resolve() {
     }
     h16_ += (h16_.empty() ? "" : ",") + s;
   }
-  // k_f8: a stage runs its __q form only on top of its effective __h form, and only where the build has the __q port
-  if (f8d_.empty()) return;
-  const std::string f8given = f8d_;
-  std::string& f8left = f8_left_;
-  f8_asked_ = true;
-  f8d_.clear();
-  for (const FastStage& stage : kFastStages) {
-    const std::string s = stage.name;
-    if (!stage_list_has(f8given, stage.name)) continue;
-    if (!h16_on(stage.name)) {
-      f8left += "; " + s + " stays without FP8 (its FP8 form needs its __h form: k_h16)";
-      continue;
-    }
-    const std::string missing = missing_port(stage, "__q");
-    if (!missing.empty()) {
-      f8left += "; " + s + " stays without FP8 (no " + missing + " in this build)";
-      continue;
-    }
-    f8d_ += (f8d_.empty() ? "" : ",") + s;
-  }
-}
-
-bool KRuntime::f8d_on(const char* stage) const {
-  return stage_list_has(f8d_, stage);
 }
 
 bool KRuntime::h16_on(const char* stage) const {
@@ -1459,13 +1352,7 @@ bool KRuntime::network(int f, const std::function<bool(const char*)>& after) {
                                      : (f16_ ? "k_stage2h_d0_hidden" : "k_stage2_d0_hidden");
       if (compact_head_ && !f16_ && d0_compact_head_) {
         if (h16_on("d0")) k0 = "k_stage2_d0_hp__h";  // k_h16 (Fast): the compact head stage's FP16-accumulating form
-        if (f8d_on("d0")) {  // k_f8 (Fast): the __q form, KF8Params last
-          KF8Params q = f8data_.at(st.name).q;
-          if (!launch("k_stage2_d0_hp__q", grid, kThreads, &p, &hidden, &narrow_bias_.at(st.name), &d0_compact_head_, &q))
-            return false;
-        } else if (!launch(k0, grid, kThreads, &p, &hidden, &narrow_bias_.at(st.name), &d0_compact_head_)) {
-          return false;
-        }
+        if (!launch(k0, grid, kThreads, &p, &hidden, &narrow_bias_.at(st.name), &d0_compact_head_)) return false;
       } else if (!launch(k0, grid, kThreads, &p, &hidden)) {
         return false;
       }
@@ -1474,15 +1361,7 @@ bool KRuntime::network(int f, const std::function<bool(const char*)>& after) {
       const auto bias_plane = narrow_bias_.find(st.name);
       const bool use_bias = k == "k_stage2_e0" || k == "k_stage2_e1" || k == "k_stage2_d1";
       void* bias = use_bias && bias_plane != narrow_bias_.end() ? &bias_plane->second : nullptr;
-      if (f8d_on(st.name)) {  // k_f8 (Fast): the __q form, KF8Params last
-        KF8Params q = f8data_.at(st.name).q;
-        const unsigned threads = (unsigned)(kThreads * (ng ? ng : 1));
-        const bool launched = bias ? launch(kernel.c_str(), grid, threads, &p, bias, &q)
-                                   : launch(kernel.c_str(), grid, threads, &p, &q);
-        if (!launched) return false;
-      } else if (!launch(kernel.c_str(), grid, (unsigned)(kThreads * (ng ? ng : 1)), &p, bias)) {
-        return false;
-      }
+      if (!launch(kernel.c_str(), grid, (unsigned)(kThreads * (ng ? ng : 1)), &p, bias)) return false;
     }
     if (after && !after(st.name)) return false;
     if (i < 10) {
@@ -1913,15 +1792,11 @@ std::vector<std::string> KRuntime::d3d12_kernels() const {
       else if (ng) k = "k_stagew" + std::to_string(ng) + "_" + n;
       else k = (n == "e0" || n == "e1" || n == "d1" ? "k_stage2_" : "k_stage_") + n;
       if (std::find(v.begin(), v.end(), k) == v.end()) v.push_back(k);
-      // k_h16 / k_f8 (Fast): the stage's __h and __q kernels (and __rodd twins for softmax stages)
+      // k_h16 (Fast): the stage's __h kernels (and __rodd twins for softmax stages)
       if (h16_on(st.name)) {
         const auto add = [&](const std::string& x) { if (std::find(v.begin(), v.end(), x) == v.end()) v.push_back(x); };
         add(k + "__h");
         if (!st.fixed) add(k + "__rodd__h");
-        if (f8d_on(st.name)) {
-          add(k + "__q");
-          if (!st.fixed) add(k + "__rodd__q");
-        }
       }
       // the round-to-odd form the create-time self-check can select (KRuntime::smx_select)
       if (!st.head && n != "e0" && n != "e1" && std::find(v.begin(), v.end(), k + "__rodd") == v.end())
@@ -2009,8 +1884,7 @@ const char* KRuntime::kernels() {
                   " legacy_base_launches=" + std::to_string(legacy_base_launches_) +
                   (fast_ ? " k_fast=1" : "") + (expo_v051_ ? " k_expo_rule=v051" : "") +
                   smx_note_ + (split_m_ ? " split=m" : "") + approx_tag() +
-                  (h16_asked_ ? std::string(" k_h16=") + (h16_.empty() ? "none" : h16_) : std::string()) +
-                  (f8_asked_ ? std::string(" k_f8=") + (f8d_.empty() ? "none" : f8d_) : std::string()) + " hidden=fused_d0 head=" +
+                  (h16_asked_ ? std::string(" k_h16=") + (h16_.empty() ? "none" : h16_) : std::string()) + " hidden=fused_d0" + std::string(" head=") +
                   (compact_head_ ? "compact" : "full") +
                   " base=" + std::to_string(Bw_) + "x" + std::to_string(Bh_) +
                   " hdr=" + (hdr_ ? "1" : "0") + " mv=render" +

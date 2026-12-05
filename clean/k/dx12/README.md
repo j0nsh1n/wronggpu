@@ -17,13 +17,7 @@ On native D3D12 with `k_approx`, `k_h16=<stages>` turns on FP16 accumulation for
 Without `k_approx` the option is ignored with a note, and other devices refuse it.
 The `__h` kernels accumulate the matrix product classes of HIP's `network=fused16` in FP16. The merge keeps FP32.
 The softmax stages keep the driver-selected softmax weights form, and `e3` and `d3` keep two wave groups.
-
-`k_f8=<stages>` selects the `__q` forms for stages also selected by `k_h16`. It is off by default too. In `e1,e0,d0`,
-FP8 covers token mixing and the MLP. In `d1,e2,d2,e3,d3`, FP8 covers the MLP only. The FP8 kernels use the runtime's
-`KF8Params` for weights, FP32 biases, and scales. Their FP8 residuals round in FP32 before conversion to FP16.
-The runtime requires both softmax forms of each selected precision and falls back for that stage if a form is absent.
-The create note gives the effective stage lists. The port checks and the create-time softmax self-check use the
-original kernels.
+The port checks and the create-time softmax self-check use the original kernels.
 
 A HIP kernel that takes a struct with pointers inside by value declares that argument as `s<N>:<fields>`
 (`clean/runtime/struct_args.h`): the hybrid and the native device turn each pointer into an arena offset and pass the
