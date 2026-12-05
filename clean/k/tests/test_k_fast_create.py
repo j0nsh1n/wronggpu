@@ -269,18 +269,21 @@ class TestFastCreate(unittest.TestCase):
         self.assertIn("; k_h16=e0,d0,d1,e2,d2,e3,d3 (", got["notes"])
         self.assertIn("k_stage2_e1__h refused", got["notes"])
         self.assertIn("k_stage2_e1", got["launched"])
+        self.assertIn("k_stage2_e1", got["prepared"])
         self.assertNotIn("k_stage2_e1__h", got["launched"])
 
         got = create(FAST + ";k_f8=none", fails=("k_stage2_e0__h",), frame=True)
         self.assertEqual((got["created"], got.get("frame")), ("1", "1"), got["error"])
         self.assertIn("; k_h16=e1,d0,d1,e2,d2,e3,d3 (", got["notes"])
         self.assertIn("k_stage2_e0", got["launched"])
+        self.assertIn("k_stage2_e0", got["prepared"])
         self.assertNotIn("k_stage2_e0__h", got["launched"])
 
         got = create(FAST + ";k_f8=none", fails=("k_stage2_d0_hp__h",), frame=True)
         self.assertEqual((got["created"], got.get("frame")), ("1", "1"), got["error"])
         self.assertIn("; k_h16=e1,e0,d1,e2,d2,e3,d3 (", got["notes"])
         self.assertIn("k_stage2_d0_hp", got["launched"])
+        self.assertIn("k_stage2_d0_hp", got["prepared"])
         self.assertNotIn("k_stage2_d0_hp__h", got["launched"])
 
         # a listed k_f8 stage whose default __h form is refused runs the standard kernel, without FP8
@@ -292,6 +295,7 @@ class TestFastCreate(unittest.TestCase):
                 got = create(opts, fails=fails, frame=True)
                 self.assertEqual((got["created"], got.get("frame")), ("1", "1"), got["error"])
                 self.assertIn(kernel, got["launched"])
+                self.assertIn(kernel, got["prepared"])
                 self.assertNotIn(kernel + "__q", got["prepared"])
                 self.assertEqual({k for k in got["launched"] if k.endswith("__q")},
                                  {k + "__q" for s, k in kernels.items() if s != stage})
@@ -310,6 +314,7 @@ class TestFastCreate(unittest.TestCase):
         got = create(FAST, fails=("k_stagew2_d3__rodd__h",), frame=True)
         self.assertEqual((got["created"], got.get("frame")), ("1", "1"), got["error"])
         self.assertIn("k_stagew2_d3__rodd", got["launched"])
+        self.assertIn("k_stagew2_d3__rodd", got["prepared"])
         self.assertIn("d3 runs the standard kernel (k_stagew2_d3__rodd__h refused)", got["notes"])
         self.assertIn("; stage d3 runs the standard kernel", got["notes"])
 
