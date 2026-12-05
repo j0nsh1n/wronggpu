@@ -188,7 +188,6 @@ class KRuntime {
   // ("a1": the tiled input stage on the transcendental unit, kernels kx/k_in_tiled*__a1)
   bool approx_a1_ = false;
   bool approx_a2_ = false;  // "a2": the output stage (k_out_color, k_out_pixel_c) with KO_APPROX, kernels *__a2
-  int ft_level_off_ = 0;     // k_ft (read with k_approx): level offset added to k_filter_level (clamped to 0..7)
   std::string out_variant_;  // k_out (read with k_approx): empty or a5
   std::string approx_out_pixel_suffix() const;
   // k_h16 (read with k_approx, so on the native D3D12 device only; with k_approx the default is all eight stages,
@@ -204,15 +203,6 @@ class KRuntime {
   bool h16_asked_ = false;
   bool h16_default_ = false;  // k_h16 not given: refused default __h pipelines fall back to the standard kernels
   std::string h16_left_;
-  // k_f8 (read with k_approx, so on the native D3D12 device only; off by default, empty or none keeps it off): a comma list of
-  // stages whose stage kernel runs its __q form, the __h form plus HIP's FP8 products (network=fused8 classes,
-  // k_block.hlsl KB_F8; the KF8Params of fp8_stage as its last argument). Effective after h16_resolve: only stages that
-  // also run __h and whose __q port the build has, then (create, model load) only stages fp8_stage accepts.
-  std::string f8d_;
-  bool f8d_on(const char* stage) const;
-  // k_f8 extends approx_note_ with the effective list and reasons a requested stage runs without FP8.
-  bool f8_asked_ = false;
-  std::string f8_left_;
   std::string approx_note_;  // the approximation and effective precision options for the create log
   // " k_approx=a1[,a2]" for the kernels line, or empty
   std::string approx_tag() const {

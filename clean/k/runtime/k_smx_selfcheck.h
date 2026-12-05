@@ -8,7 +8,7 @@
 
 namespace k_smx_selfcheck {
 
-constexpr char kSourceDigest[] = "ad303d460aa7a2db632002a4838e7efe0663148d0e4dacc782b2396d57ec4cac";
+constexpr char kSourceDigest[] = "5e0b4c101b1e30c0be56d1093e5d2d33c83974e4b259091cae1d59e3e27e86d2";
 constexpr int kCount = 133;
 constexpr const char* kNames[kCount] = {
     "k_stage_e2@512x384/o4,4",

@@ -50,17 +50,14 @@ class FakeDevice : public Device {
   bool load_module_tagged(const std::string&, const std::string&) override { return true; }
   bool launch(const std::string& kernel, unsigned, unsigned block, void** args) override {
     ++launched[kernel];
-    // __h / __q forms of the softmax stages: d1 (two windows, with a bias plane) takes KF8Params third; e2, d2 and the
-    // wide e3, d3 take it second
+    // __h forms of the softmax stages: d1 (two windows) takes its bias plane second; e2, d2 and the wide e3, d3 take
+    // only the stage parameters
     const bool planed = kernel.find("k_stage2_d1__") == 0;
     const bool narrow = kernel.find("k_stage_e2__") == 0 || kernel.find("k_stage_d2__") == 0;
     const bool wide = kernel.find("k_stagew2_e3__") == 0 || kernel.find("k_stagew2_d3__") == 0;
-    const auto suffix = kernel.size() >= 3 ? kernel.substr(kernel.size() - 3) : "";
-    if (in_frame && (suffix == "__h" || suffix == "__q")) {
-      const bool q = suffix == "__q";
-      if ((wide && (block != 256 || (args[1] != nullptr) != q || args[2])) ||
-          (narrow && (block != 128 || (args[1] != nullptr) != q || args[2])) ||
-          (planed && (block != 128 || !args[1] || (args[2] != nullptr) != q))) {
+    if (in_frame && kernel.size() >= 3 && kernel.compare(kernel.size() - 3, 3, "__h") == 0) {
+      if ((wide && (block != 256 || args[1] || args[2])) || (narrow && (block != 128 || args[1] || args[2])) ||
+          (planed && (block != 128 || !args[1] || args[2]))) {
         err_ = "unexpected launch shape for " + kernel;
         return false;
       }

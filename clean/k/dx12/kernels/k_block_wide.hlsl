@@ -25,11 +25,6 @@
 // @wg-kernel k_stagew2_e3__rodd__h co=k_block_wide.co block=256 wave=32 args=s184:p19.b32 entry=kw_stage defines=K_SMX=1,KW_C=96,KW_HEADS=4,KW_IN=0,KW_CIN=96,KW_CNEXT=128,KW_NG=2,KW_RD=4,KW_F16=1
 // @wg-kernel k_stagew2_d3__h co=k_block_wide.co block=256 wave=32 args=s184:p19.b32 entry=kw_stage defines=KW_C=96,KW_HEADS=4,KW_IN=1,KW_CIN=128,KW_CNEXT=0,KW_NG=2,KW_RD=4,KW_F16=1
 // @wg-kernel k_stagew2_d3__rodd__h co=k_block_wide.co block=256 wave=32 args=s184:p19.b32 entry=kw_stage defines=K_SMX=1,KW_C=96,KW_HEADS=4,KW_IN=1,KW_CIN=128,KW_CNEXT=0,KW_NG=2,KW_RD=4,KW_F16=1
-// The __q forms use FP8 for the MLP and remove W1 and W2 from the FP16 weight stream.
-// @wg-kernel k_stagew2_e3__q co=k_block_wide.co block=256 wave=32 args=s184:p19.b32,s104:p8.b40 entry=kw_stage defines=KW_C=96,KW_HEADS=4,KW_IN=0,KW_CIN=96,KW_CNEXT=128,KW_NG=2,KW_RD=4,KW_F16=1,KW_F8=1
-// @wg-kernel k_stagew2_e3__rodd__q co=k_block_wide.co block=256 wave=32 args=s184:p19.b32,s104:p8.b40 entry=kw_stage defines=K_SMX=1,KW_C=96,KW_HEADS=4,KW_IN=0,KW_CIN=96,KW_CNEXT=128,KW_NG=2,KW_RD=4,KW_F16=1,KW_F8=1
-// @wg-kernel k_stagew2_d3__q co=k_block_wide.co block=256 wave=32 args=s184:p19.b32,s104:p8.b40 entry=kw_stage defines=KW_C=96,KW_HEADS=4,KW_IN=1,KW_CIN=128,KW_CNEXT=0,KW_NG=2,KW_RD=4,KW_F16=1,KW_F8=1
-// @wg-kernel k_stagew2_d3__rodd__q co=k_block_wide.co block=256 wave=32 args=s184:p19.b32,s104:p8.b40 entry=kw_stage defines=K_SMX=1,KW_C=96,KW_HEADS=4,KW_IN=1,KW_CIN=128,KW_CNEXT=0,KW_NG=2,KW_RD=4,KW_F16=1,KW_F8=1
 #define KW_LD_A16 1   // 16-byte aligned loads (hlsl/k_wide.hlsli)
 #include "wg_platform.hlsli"
 
@@ -37,57 +32,11 @@ WG_ARGS_BEGIN
     uint P_x, P_skip, P_y, P_merged, P_head, P_g1, P_g2, P_wqkv, P_mix, P_wo, P_bo, P_w1, P_b1, P_w2, P_b2, P_wa, P_ba,
          P_wz, P_bz;                                   // pointers (arena offsets; 0 = null)
     int P_w, P_h, P_ox, P_oy, P_nwx, P_nwy, P_cw, P_ch;
-#if KW_F8
-    uint Q_wqkv, Q_mix, Q_wo, Q_w1, Q_w2, Q_bo, Q_b1, Q_b2;
-    float Q_pv, Q_sz, Q_sy, Q_L, Q_Hs, Q_A2, Q_B2, Q_c0, Q_sx, Q_pad;
-#endif
 WG_ARGS_END
 
 #include "k_wide.hlsli"
 #include "k_smx.hlsli"
 
-#if KW_F8
-v8f kw_fp8_bias(uint base, uint i)
-{
-    const uint4 lo = wg_mem.Load4(base + 4u * i), hi = wg_mem.Load4(base + 4u * i + 16u);
-    v8f r;
-    [unroll] for (uint j = 0; j < 4u; ++j) {
-        r.v[j] = asfloat(lo[j]);
-        r.v[j + 4u] = asfloat(hi[j]);
-    }
-    return r;
-}
-
-// Saturate at +/-448 while keeping NaN as NaN (abs(NaN) > 448 is false).
-float kw_fp8_sat448(float x)
-{
-    return abs(x) > 448.0f ? asfloat((asuint(x) & 0x80000000u) | 0x43e00000u) : x;
-}
-
-uint2 kw_fp8_cvt_sat(v8f d)
-{
-    [unroll] for (uint j = 0; j < 8u; ++j) d.v[j] = kw_fp8_sat448(d.v[j]);
-    return wg_pack_q8_nc_ags(d);
-}
-
-uint2 kw_fp8_activation(v8f p)
-{
-    v8f h;
-    [unroll] for (uint j = 0; j < 8u; ++j) {
-        const float T = min(max(p.v[j], -Q_L), Q_L);
-        const float S = min(p.v[j], Q_Hs);
-        h.v[j] = S * mad(T, mad(-Q_B2, abs(T), Q_A2), Q_c0);
-    }
-    return wg_pack_q8_nc_ags(h);
-}
-
-uint4 kw_fp8_residual(v8f acc, v8f x)
-{
-    v8f t;
-    [unroll] for (uint i = 0; i < 8u; ++i) t.v[i] = mad(acc.v[i], Q_sx, x.v[i]);
-    return wg_to_f16_ags(t);
-}
-#endif
 
 #if KW_F16
 #define KW_ACC uint4
@@ -134,11 +83,7 @@ static const bool MSTREAM = KW_CNEXT > 0 && NTM <= NW;       // the merge in the
 static const int MS = MSTREAM ? KTM : 0;
 static const int B_R = SE;
 static const int B_C = B_R + NR * RLEN;
-#if KW_F8
-static const int B_M = B_C;
-#else
 static const int B_M = B_C + NC * CLEN;
-#endif
 static const int SLEN = B_M + MS;
 
 int kw_ot(int grp, int i) { return ((KT % NG) == 0 || grp + NG * i < KT) ? grp + NG * i : KT - 1; }
@@ -163,7 +108,6 @@ uint4 kw_wld(int s)
             return kw_ld128(kwA_wo[0], (uint)(((f2 % NOWN) * NG * DT + 2 * r * NG + f2 / NOWN) * 512));
         return kw_ld128(kwA_wo[f2 % NOWN], (uint)((2 * r * NG + f2 / NOWN) * 512));
     }
-#if !KW_F8
     if (s < B_M) {
         const int c = (s - B_C) / CLEN, f = (s - B_C) % CLEN;
         if (f < S1) {                                        // hidden tile c CH + grp MM + m
@@ -175,7 +119,6 @@ uint4 kw_wld(int s)
             return kw_ld128(kwA_w2[0], (uint)(((c * CH + f2 / NOWN) * KT + (f2 % NOWN) * NG) * 512));
         return kw_ld128(kwA_w2[f2 % NOWN], (uint)((c * CH + f2 / NOWN) * KT * 512));
     }
-#endif
     return kw_ld128(kwA_wz, (uint)((s - B_M) * 512));       // merge: tile min(wave, NTM - 1), kt = s - B_M
 }
 
@@ -394,57 +337,16 @@ WG_KERNEL(kw_stage)
         if (TIGHT) wg_barrier_lds();   // Z reads are done (A overlaps Z)
         [unroll] for (int i2 = 0; i2 < NOWN; ++i2) {
             x1[i2] = kw_add8(xr[i2], KW_OUT(yacc[i2]));
-#if KW_F8
-            if (own[i2]) {
-                const v8f x = kw_widen8(x1[i2]), g = kw_widen8(g2v[i2]);
-                v8f product;
-                [unroll] for (uint j = 0; j < 8u; ++j) product.v[j] = x.v[j] * g.v[j];
-                const uint2 a8 = kw_fp8_cvt_sat(product);
-                kw_lw(kw_aidx(t, 2 * otv[i2] + hh), uint4(a8, 0u, 0u));
-            }
-#else
             if (own[i2]) kw_lw(kw_aidx(t, 2 * otv[i2] + hh), kw_mul8(x1[i2], g2v[i2]));
-#endif
         }
     }
     wg_barrier_lds();
-#if KW_F8
-    uint2 a[KT];
-    [unroll] for (int kt0 = 0; kt0 < KT; ++kt0) a[kt0] = kw_lr(kw_aidx(t, 2 * kt0 + hh)).xy;
-#else
     uint4 a[KT];
     [unroll] for (int kt0 = 0; kt0 < KT; ++kt0) a[kt0] = kw_lr(kw_aidx(t, 2 * kt0 + hh));
-#endif
     if (TIGHT) wg_barrier_lds();   // A reads are done (H overlaps A)
 
     // 4. MLP in chunks of CH hidden tiles: W1 + act by the groups (MM tiles each, their chains interleaved), W2 for the
     // owned output tiles
-#if KW_F8
-    v8f acc[NOWN];
-    [unroll] for (int i = 0; i < NOWN; ++i) acc[i] = kw_fp8_bias(Q_b2, (uint)(16 * otv[i] + 8 * hh));
-    [unroll] for (int c = 0; c < NC; ++c) {
-        const uint hb = (uint)(OFF_H / 8 + (c & 1) * CH * 128 + t * 2 + hh);
-        [unroll] for (int m = 0; m < MM; ++m) {
-            const int ht = c * CH + grp * MM + m;
-            v8f p = kw_fp8_bias(Q_b1, (uint)(16 * ht + 8 * hh));
-            [unroll] for (int kt = 0; kt < KT; ++kt) {
-                const uint2 w1 = wg_mem.Load2(Q_w1 + (uint)((ht * KT + kt) * 256) + lane8);
-                p = wg_wmma_fp8(w1, a[kt], p);
-            }
-            const uint2 h = kw_fp8_activation(p);
-            kw_lw(hb + (uint)((grp * MM + m) * 128), uint4(h, 0u, 0u));
-        }
-        wg_barrier_lds();
-        [unroll] for (int j = 0; j < CH; ++j) {
-            const uint2 h = kw_lr(hb + (uint)(j * 128)).xy;
-            [unroll] for (int i = 0; i < NOWN; ++i) {
-                const uint2 w2 = wg_mem.Load2(Q_w2 + (uint)(((c * CH + j) * KT + otv[i]) * 256) + lane8);
-                acc[i] = wg_wmma_fp8(w2, h, acc[i]);
-            }
-        }
-    }
-    [unroll] for (int i = 0; i < NOWN; ++i) x1[i] = kw_pin(kw_fp8_residual(acc[i], kw_widen8(x1[i])));
-#else
     KW_ACC acc[NOWN];
     [unroll] for (int i3 = 0; i3 < NOWN; ++i3) acc[i3] = KW_START(kw_ldg(P_b2, (uint)(16 * otv[i3] + 8 * hh)));
     [unroll] for (int c = 0; c < NC; ++c) {
@@ -472,7 +374,6 @@ WG_KERNEL(kw_stage)
 
     // 5. x2 = f16(x1 + f16(W2 h + b2)), stored for the real positions
     [unroll] for (int i4 = 0; i4 < NOWN; ++i4) x1[i4] = kw_pin(kw_add8(x1[i4], KW_OUT(acc[i4])));   // x1 now holds x2
-#endif
     if (real && P_y != 0u) {
         const uint yt = (uint)((gy * P_w + gx) * KW_C + 8 * hh);
         [unroll] for (int i = 0; i < NOWN; ++i)

@@ -672,7 +672,7 @@ class TestKRuntimeD3D12(unittest.TestCase):
                     del rt
 
     def test_native_k_approx_frames(self):
-        """k_approx=a1,a2 (its default network and filter-table forms off) against nothing set, frame by frame (1440p
+        """k_approx=a1,a2 (its default FP16 network forms off) against nothing set, frame by frame (1440p
         Quality, a reset, steady frames and a smaller render size): every approximate frame runs the a1 tiled input and
         the a2 output forms and no exact one, every default frame none of them; the approximate output differs from the
         exact one and stays within loose bounds.
