@@ -38,7 +38,7 @@ float ki_div(float a, float b) { return kf_div(a, b); }
 float ki_decode(float t)
 {
     if (t < kf_bits(0x3F7FBE88u)) return ki_rcp(1.0f - t);
-    const float e = kf_opq((t + kf_bits(0x3C4FAE29u)) * 9.0f) * kf_bits(0x3FB8AA3Bu);
+    const float e = kf_rb((t + kf_bits(0x3C4FAE29u)) * 9.0f) * kf_bits(0x3FB8AA3Bu);
     return ki_div(ki_exp2(e) - 1.0f, 9.0f * t);
 }
 #if defined(KI_TILED_PHI_LOG2)
@@ -97,7 +97,7 @@ float ki_T(float z)
 {
     return z * kf_max(ki_rcp(z + 1.0f), kf_bits(0x38D1B717u));
 }
-float ki_L(float Y, bool hdr) { return hdr ? Y : ki_div(Y, kf_max(1.0f - kf_opq(Y), kf_bits(0x3E4CCCCDu))); }
+float ki_L(float Y, bool hdr) { return hdr ? Y : ki_div(Y, kf_max(1.0f - kf_rb(Y), kf_bits(0x3E4CCCCDu))); }
 
 struct KiFine {  // spec 42 section 5 per fine position
     bool valid;

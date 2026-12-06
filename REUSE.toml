@@ -86,6 +86,7 @@ path = [
     "clean/k/dx12/kernels/k_block_split_wide.hlsl",
     "clean/k/tests/k_split_wide_create_test.cpp",
     "clean/k/tests/test_k_e0_options_emu.py",
+    "clean/k/tests/test_k_fast_barriers.py",
     "clean/k/tests/test_k_split_wide_create.py",
     "clean/k/tests/test_k_split_wide_emu.py",
 ]

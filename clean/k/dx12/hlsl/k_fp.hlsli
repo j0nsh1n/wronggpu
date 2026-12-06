@@ -42,6 +42,15 @@ static uint kf_opq_z_;                         // 0, opaque to the compiler (KF_
 float kf_opq(float x) { return asfloat(asuint(x) ^ kf_opq_z_); }
 float2 kf_opq2(float2 x) { return asfloat(asuint(x) ^ kf_opq_z_); }
 float4 kf_opq4(float4 x) { return asfloat(asuint(x) ^ kf_opq_z_); }
+// kf_rb* (rounding barriers of the input stage: a product rounded as HIP rounds it, never a guard of a special value or
+// of an error-free transformation) are kf_opq* in the exact forms and nothing in the a1 forms (KI_HWMATH, Fast)
+#if defined(KI_HWMATH) && KI_HWMATH
+float kf_rb(float x) { return x; }
+float4 kf_rb4(float4 x) { return x; }
+#else
+float kf_rb(float x) { return kf_opq(x); }
+float4 kf_rb4(float4 x) { return kf_opq4(x); }
+#endif
 
 // ---- elementary steps -----------------------------------------------------------------------------------------------
 

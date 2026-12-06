@@ -499,7 +499,7 @@ WG_KERNEL(k_out_pixel_c)
             uint E[12];
             // the opaque inputs keep these E from being merged with the main loop's (whose values would then stay
             // live up to here)
-            ko_each_E(us2[i3] ^ (ko_z * 0x10001u), vs2[i3] ^ (ko_z * 0x10001u), lines, cols, tA, tB, tC, E);
+            ko_each_E(us2[i3] ^ (ko_zo * 0x10001u), vs2[i3] ^ (ko_zo * 0x10001u), lines, cols, tA, tB, tC, E);
             // HIP's kh2_gtmask selection per half: keep the best where h(E[n] - best) is negative and not NaN (FP16 bits
             // in [0x8000, 0xfc00]); the T taps as half values (no splatted words: a 32-bit use of T here made the
             // driver unpack the hot path's T registers)
@@ -587,7 +587,7 @@ WG_KERNEL(k_out_pixel_c)
             Cog = kinv * kof(Coo * d);
             Cgg = kinv * kof(Cgo * d);
         }
-        const float R = (Yg + Cog) - Cgg, G = Cgg + mad(Cog, kof(0.0f), Yg), B = (Yg - Cog) - Cgg;
+        const float R = (Yg + Cog) - Cgg, G = Cgg + mad(Cog, ko_zero(), Yg), B = (Yg - Cog) - Cgg;
 #if defined(WG_DIRECT_TEXTURES)
         ko_store_out(x, y, R, G, B, cbar3);
 #else
