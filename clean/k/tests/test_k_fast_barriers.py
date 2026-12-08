@@ -4,7 +4,8 @@ kernel keeps them (host check, no GPU, nothing compiled).
 
 The barriers are opaque zeros that keep the driver from fusing or regrouping a product HIP rounds on its own. Each one
 that Fast may drop is defined twice, inside one `#if <switch>` / `#else` pair: the identity (or a literal 0) for Fast, the
-opaque form otherwise. Only the __a1 kernels set KI_HWMATH and only the __a2 kernels set KO_APPROX.
+opaque form otherwise. Only the __a1 kernels set KI_HWMATH and only the __a2 kernels set KO_APPROX. kod and ko_zero stay
+opaque in every form.
 Run: python -m unittest clean.k.tests.test_k_fast_barriers
 """
 import os
@@ -30,6 +31,15 @@ GATES = (
 )
 # (kernel file, define, name suffix of the forms that set it)
 SWITCHES = ((K_IN, "KI_HWMATH", "__a1"), (K_OUT, "KO_APPROX", "__a2"))
+K_OUT_H = GATES[0][0]
+# (file, pattern that must match once: a barrier that stays opaque in every form, or a switch's default of 0)
+ALWAYS = (
+    (K_OUT_H, r"(?m)^double kod\(double x\) \{ uint lo, hi; asuint\(x, lo, hi\); return asdouble\(lo \^ ko_zo, hi\); \}$"),
+    (K_OUT_H, r"(?m)^    Co = mad\(R, 0\.5f, ko_zero\(\) \* G\) - 0\.5f \* B;"),
+    (K_OUT, r"G = Cgg \+ mad\(Cog, ko_zero\(\), Yg\)"),
+    (K_OUT_H, r"(?m)^#ifndef KO_APPROX\n#define KO_APPROX 0\n#endif$"),
+    (K_IN, r"(?m)^#ifndef KI_HWMATH\n#define KI_HWMATH 0\n#endif$"),
+)
 
 
 def read(path):
@@ -88,6 +98,12 @@ class TestKFastBarriers(unittest.TestCase):
                 self.assertTrue(any(d["name"].endswith(suffix) for d in decls))
                 self.assertEqual(switch_errors(decls, define, suffix), [])
 
+    def test_opaque_in_every_form(self):
+        """kod (kd_exp2's rint step), ko_zero's two uses and the switches' defaults of 0 are in place."""
+        for path, pattern in ALWAYS:
+            with self.subTest(pattern=pattern):
+                self.assertEqual(len(re.findall(pattern, read(path))), 1)
+
     def test_checks_see_an_ungated_identity(self):
         """Negative controls: an identity outside its block, an exact form without its barrier, and an exact kernel
         that sets a Fast switch each fail."""
@@ -105,6 +121,18 @@ class TestKFastBarriers(unittest.TestCase):
             exact_one = next(d for d in decls if not d["name"].endswith(suffix))
             leaked = [dict(d, defines=dict(d["defines"], **{define: "1"})) if d is exact_one else d for d in decls]
             self.assertEqual(switch_errors(leaked, define, suffix), [exact_one["name"]])
+
+    def test_always_checks_see_a_violation(self):
+        """Negative controls: kod on the Fast-gated ko_z, a plain zero in the colour transform, and a default of 1 each
+        fail."""
+        for (path, pattern), (old, new) in zip(ALWAYS, (("lo ^ ko_zo, hi", "lo ^ ko_z, hi"), ("ko_zero() * G", "kof(0.0f) * G"),
+                                                        ("mad(Cog, ko_zero(), Yg)", "mad(Cog, kof(0.0f), Yg)"),
+                                                        ("#define KO_APPROX 0", "#define KO_APPROX 1"),
+                                                        ("#define KI_HWMATH 0", "#define KI_HWMATH 1"))):
+            with self.subTest(pattern=pattern):
+                text = read(path)
+                self.assertIn(old, text)
+                self.assertEqual(len(re.findall(pattern, text.replace(old, new))), 0)
 
 
 if __name__ == "__main__":
