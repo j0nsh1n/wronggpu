@@ -188,7 +188,7 @@ def run(approx):
     if not cxx:
         raise unittest.SkipTest("needs a C++ compiler")
     with tempfile.TemporaryDirectory(dir=os.environ.get("WG_TEST_TMP")) as d:
-        src, exe = os.path.join(d, "t.cpp"), os.path.join(d, "t")
+        src, exe = os.path.join(d, "t.cpp"), os.path.join(d, "t.exe" if os.name == "nt" else "t")
         with open(src, "w", encoding="utf-8") as f:
             f.write(program())
         env = dict(os.environ, TMPDIR=d)
