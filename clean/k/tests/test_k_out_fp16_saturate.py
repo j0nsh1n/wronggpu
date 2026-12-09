@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Model K's output kernels never store infinity into an FP16 target for a finite colour (host checks, no GPU).
+"""Model K's output kernels saturate FP16 stores only in the KO_APPROX build (host checks, no GPU).
 
 The text of ko_fb (clean/k/dx12/hlsl/k_out.hlsli), of ko_store_out, the direct forms' texture store, and of the buffer
 forms' output-mode branches (clean/k/dx12/kernels/k_out.hlsl) is compiled as C++, in the exact and the KO_APPROX build,
-and run on colours around and beyond the FP16 maximum. Expected values follow from the requirement: an FP16 store holds
-v rounded to nearest even, saturated at +-65504; NaN stays NaN; FP32 stores hold v itself.
-The C++ converts FP16 by bit manipulation, without _Float16 or __fp16, so the test also builds with MSVC's
-clang++, which has no __truncsfhf2 or __extendhfsf2.
+and run on colours around and beyond the FP16 maximum. Expected values follow from the requirement. An FP16 store holds
+v rounded to nearest even. The exact build keeps FP16 overflow: |v| >= 65520 and +-inf store +-inf. The KO_APPROX build
+saturates at +-65504. NaN stays NaN, and FP32 stores hold v itself. The C++ converts FP16 by bit manipulation, without
+_Float16 or __fp16, so the test also builds with MSVC's clang++, which has no __truncsfhf2 or __extendhfsf2.
 Run: python -m unittest clean.k.tests.test_k_out_fp16_saturate
 """
+import math
 import os
 import shutil
 import struct
@@ -154,7 +155,7 @@ def function(text, head):
 def program():
     hlsli, kernel = read(HLSLI), read(KERNEL)
     parts = [SHIM]
-    parts += [line for line in hlsli.splitlines() if line.startswith("float ko_fb(float v)")]
+    parts.append(function(hlsli, "float ko_fb("))
     parts.append(function(kernel, "void ko_store_out("))
     at = kernel.index("if (p_omode == KIO_OUT_RGBA16F) {")
     branches = kernel[at:kernel.index("#endif", at)]
@@ -172,10 +173,14 @@ def value(u):
     return struct.unpack("<f", struct.pack("<I", u))[0]
 
 
-def fp16_saturated(v):
-    """v as an FP16 target must hold it, as FP32 bits."""
-    v = max(-65504.0, min(65504.0, v))
-    return bits(struct.unpack("<e", struct.pack("<e", v))[0])
+def fp16_stored(v, approx):
+    """The FP32 bits an FP16 target must hold for v: KO_APPROX saturates at +-65504, exact overflows to +-inf."""
+    if approx:
+        v = max(-65504.0, min(65504.0, v))
+    try:
+        return bits(struct.unpack("<e", struct.pack("<e", v))[0])
+    except OverflowError:  # finite |v| >= 65520 rounds past the FP16 maximum
+        return bits(math.copysign(INF, v))
 
 
 def run(approx):
@@ -206,7 +211,7 @@ class TestFp16Store(unittest.TestCase):
                     if v != v:
                         self.assertNotEqual(value(got), value(got), "NaN stays NaN")
                     else:
-                        self.assertEqual(f"{got:08x}", f"{fp16_saturated(v) if fp16 else in_bits:08x}")
+                        self.assertEqual(f"{got:08x}", f"{fp16_stored(v, approx) if fp16 else in_bits:08x}")
 
     def test_no_compiler_fp16_types(self):
         # MSVC's clang++ lacks __truncsfhf2 / __extendhfsf2, which these types would need; Linux links them fine.
