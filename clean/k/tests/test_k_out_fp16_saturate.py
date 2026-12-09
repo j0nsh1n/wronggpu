@@ -5,6 +5,8 @@ The text of ko_fb (clean/k/dx12/hlsl/k_out.hlsli), of ko_store_out, the direct f
 forms' output-mode branches (clean/k/dx12/kernels/k_out.hlsl) is compiled as C++, in the exact and the KO_APPROX build,
 and run on colours around and beyond the FP16 maximum. Expected values follow from the requirement: an FP16 store holds
 v rounded to nearest even, saturated at +-65504; NaN stays NaN; FP32 stores hold v itself.
+The C++ converts FP16 by bit manipulation, without _Float16 or __fp16, so the test also builds with MSVC's
+clang++, which has no __truncsfhf2 or __extendhfsf2.
 Run: python -m unittest clean.k.tests.test_k_out_fp16_saturate
 """
 import os
@@ -27,7 +29,68 @@ SHIM = r"""
 #include <cstdlib>
 #include <cstring>
 typedef unsigned int uint;
-typedef _Float16 half;
+uint ko_f2h(float x) {
+    unsigned int bits;
+    std::memcpy(&bits, &x, sizeof(bits));
+    unsigned int sign = (bits >> 16) & 0x8000u;
+    unsigned int abs = bits & 0x7fffffffu;
+    if (abs >= 0x7f800000u) {
+        unsigned int mant = bits & 0x7fffffu;
+        if (mant == 0) return sign | 0x7c00u;
+        unsigned int nan = (mant >> 13) & 0x3ffu;
+        return sign | 0x7c00u | nan | 0x0200u;
+    }
+    if (abs > 0x477fefffu) return sign | 0x7c00u;
+    if (abs < 0x38800000u) {
+        if (abs < 0x33000001u) return sign;
+        unsigned int mant = (bits & 0x7fffffu) | 0x800000u;
+        int shift = 126 - (int)((bits >> 23) & 0xffu);
+        unsigned int half = mant >> shift;
+        unsigned int mask = (1u << shift) - 1u;
+        unsigned int rem = mant & mask;
+        unsigned int mid = 1u << (shift - 1);
+        if (rem > mid || (rem == mid && (half & 1u))) half++;
+        return sign | half;
+    }
+    unsigned int mant = bits & 0x7fffffu;
+    unsigned int exp = (bits >> 23) & 0xffu;
+    unsigned int half = (exp - 112u) << 10;
+    unsigned int rem = mant & 0x1fffu;
+    half |= mant >> 13;
+    if (rem > 0x1000u || (rem == 0x1000u && (half & 1u))) half++;
+    if ((half & 0x7c00u) == 0x7c00u) return sign | 0x7c00u;
+    return sign | half;
+}
+float f16tof32(uint u) {
+    unsigned int h = u & 0xffffu;
+    unsigned int sign = (h & 0x8000u) << 16;
+    unsigned int exp = (h >> 10) & 0x1fu;
+    unsigned int mant = h & 0x3ffu;
+    unsigned int bits;
+    if (exp == 0) {
+        if (mant == 0) {
+            bits = sign;
+        } else {
+            exp = 127 - 14;
+            while ((mant & 0x400u) == 0) { mant <<= 1; exp--; }
+            mant &= 0x3ffu;
+            bits = sign | (exp << 23) | (mant << 13);
+        }
+    } else if (exp == 31) {
+        bits = sign | 0x7f800000u | (mant << 13);
+    } else {
+        bits = sign | ((exp + (127 - 15)) << 23) | (mant << 13);
+    }
+    float f;
+    std::memcpy(&f, &bits, sizeof(f));
+    return f;
+}
+struct half {
+    unsigned short b;
+    half() : b(0) {}
+    half(float f) : b((unsigned short)ko_f2h(f)) {}
+    operator float() const { return f16tof32(b); }
+};
 struct uint2 { uint x, y; uint2(uint a, uint b) : x(a), y(b) {} };
 struct uint4 { uint x, y, z, w; };
 struct float3 { float x, y, z; float3(float a, float b, float c) : x(a), y(b), z(c) {} };
@@ -39,9 +102,7 @@ struct float4 {
 };
 uint asuint(float f) { uint u; std::memcpy(&u, &f, 4); return u; }
 uint4 asuint(float4 v) { return {asuint(v.x), asuint(v.y), asuint(v.z), asuint(v.w)}; }
-uint ko_f2h(float x) { _Float16 h = (_Float16)x; unsigned short b; std::memcpy(&b, &h, 2); return b; }
-float f16tof32(uint u) { unsigned short b = (unsigned short)u; _Float16 h; std::memcpy(&h, &b, 2); return (float)h; }
-uint kh_u(half h) { return ko_f2h((float)h); }
+uint kh_u(half h) { return h.b; }
 struct Tex { float4 v; float4 &operator[](uint2) { return v; } } native_direct_output;
 uint nd_output_rne16;
 enum { KIO_OUT_RGBA32F = 0, KIO_OUT_RGBA16F = 1, KIO_OUT_RGB32F = 2 };
@@ -120,7 +181,7 @@ def fp16_saturated(v):
 def run(approx):
     cxx = shutil.which("clang++") or shutil.which("g++")
     if not cxx:
-        raise unittest.SkipTest("needs a C++ compiler with _Float16")
+        raise unittest.SkipTest("needs a C++ compiler")
     with tempfile.TemporaryDirectory(dir=os.environ.get("WG_TEST_TMP")) as d:
         src, exe = os.path.join(d, "t.cpp"), os.path.join(d, "t")
         with open(src, "w", encoding="utf-8") as f:
@@ -146,6 +207,12 @@ class TestFp16Store(unittest.TestCase):
                         self.assertNotEqual(value(got), value(got), "NaN stays NaN")
                     else:
                         self.assertEqual(f"{got:08x}", f"{fp16_saturated(v) if fp16 else in_bits:08x}")
+
+    def test_no_compiler_fp16_types(self):
+        # MSVC's clang++ lacks __truncsfhf2 / __extendhfsf2, which these types would need; Linux links them fine.
+        text = program()
+        self.assertNotIn("_Float16", text)
+        self.assertNotIn("__fp16", text)
 
     def test_exact(self):
         self.check(0)
