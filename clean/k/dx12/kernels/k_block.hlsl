@@ -46,6 +46,9 @@
 #ifndef KB_LD_A16
 #define KB_LD_A16 1   // 16-byte aligned loads: the whole address masked (hlsl/k_common.hlsli; 2 = scalar base only: loses RADV's b128 loads)
 #endif
+#ifndef KB_LD16
+#define KB_LD16 1     // the weight and bias loads as 16-byte indices (hlsl/k_common.hlsli wgk_ld16; 0 = the KB_LD_A16 form)
+#endif
 #include "wg_platform.hlsli"
 #include "k_blkparams.hlsli"
 

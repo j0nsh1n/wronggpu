@@ -165,8 +165,8 @@ static const int kb_head_row[40] = {
 // Rows 8*hh through 8*hh+7 of the FP32 bias tile.
 v8f kb_bias32(uint base, uint off_f)
 {
-    const uint4 lo = wgk_ld128_a16(base, off_f * 4u);
-    const uint4 hi = wgk_ld128_a16(base, off_f * 4u + 16u);
+    const uint4 lo = wgk_ld16c(base, off_f * 4u, 0u);
+    const uint4 hi = wgk_ld16c(base, off_f * 4u, 16u);
     v8f r;
     r.v[0] = asfloat(lo.x);
     r.v[1] = asfloat(lo.y);
@@ -184,7 +184,7 @@ v8f kb_bias32(uint base, uint off_f)
 #if KB_BASE_FORM
 uint4 kb_weight128(uint base, uint off)
 {
-    return wgk_ld128_a16(base, off);
+    return wgk_ld16c(base, off, 0u);
 }
 #endif
 
@@ -262,7 +262,7 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 
     // g1 first: its loads overlap the block input's
     uint4 g1v[C / 16];
-    [unroll] for (int k0 = 0; k0 < KT; ++k0) g1v[k0] = wgk_ld8(P_g1, (uint)(16 * k0 + 8 * hh));
+    [unroll] for (int k0 = 0; k0 < KT; ++k0) g1v[k0] = wgk_ld8w(P_g1, 8u * (uint)hh, (uint)(16 * k0));
 
     // 1. the block input
     uint4 n[G][C / 16];
@@ -278,12 +278,12 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #if KB_BASE_FORM
             ea[o0] = kb_weight128(wb_wa, (uint)(o0 * 512));
 #else
-            ea[o0] = wgk_ld8(P_wa, (uint)(o0 * 256) + lane * 8u);
+            ea[o0] = wgk_ld8w(P_wa, lane * 8u, (uint)(o0 * 256));
 #endif
 #if KB_BIAS32
             eb[o0] = kb_bias32(kb_b32base, OFF_BA + 16 * o0);
 #else
-            eb[o0] = wgk_ld8(P_ba, (uint)(16 * o0 + 8 * hh));
+            eb[o0] = wgk_ld8w(P_ba, 8u * (uint)hh, (uint)(16 * o0));
 #endif
         }
         [unroll] for (int ot = 0; ot < KT; ++ot) {
@@ -312,12 +312,12 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #if KB_BIAS32
             const v8f b0 = kb_bias32(kb_b32base, OFF_BA + 16 * tt);
 #else
-            const uint4 bb = wgk_ld8(P_ba, (uint)(16 * tt + 8 * hh));
+            const uint4 bb = wgk_ld8w(P_ba, (uint)(16 * tt) + 8u * (uint)hh, 0u);
 #endif
 #if KB_BASE_FORM
             [unroll] for (int k1 = 0; k1 < KTI; ++k1) wt[k1] = kb_weight128(wb_wa, (uint)((tt * KTI + k1) * 512));
 #else
-            [unroll] for (int k1 = 0; k1 < KTI; ++k1) wt[k1] = wgk_ld8(P_wa, (uint)((tt * KTI + k1) * 256) + lane * 8u);
+            [unroll] for (int k1 = 0; k1 < KTI; ++k1) wt[k1] = wgk_ld8w(P_wa, (uint)(tt * KTI) * 256u + lane * 8u, (uint)(k1 * 256));
 #endif
             v8f e[G];
 #if !KB_BIAS32
@@ -377,7 +377,7 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
     {
 #if !KB_BIAS32
         uint4 bo[C / 16];
-        [unroll] for (int o1 = 0; o1 < KT; ++o1) bo[o1] = wgk_ld8(P_bo, (uint)(16 * o1 + 8 * hh));
+        [unroll] for (int o1 = 0; o1 < KT; ++o1) bo[o1] = wgk_ld8w(P_bo, 8u * (uint)hh, (uint)(16 * o1));
 #endif
         [unroll] for (int ot = 0; ot < KT; ++ot) {
 #if KB_BIAS32
@@ -424,12 +424,12 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #if KB_BASE_FORM
                     wq[k3] = kb_weight128(wb_wqkv, wh + (uint)((0 * 2 * KT + ct * KT + k3) * 512));
 #else
-                    wq[k3] = wgk_ld8(P_wqkv, wh + (uint)((0 * 2 * KT + ct * KT + k3) * 256));
+                    wq[k3] = wgk_ld8w(P_wqkv, wh, (uint)((0 * 2 * KT + ct * KT + k3) * 256));
 #endif
 #if KB_BASE_FORM
                     wk[k3] = kb_weight128(wb_wqkv, wh + (uint)((1 * 2 * KT + ct * KT + k3) * 512));
 #else
-                    wk[k3] = wgk_ld8(P_wqkv, wh + (uint)((1 * 2 * KT + ct * KT + k3) * 256));
+                    wk[k3] = wgk_ld8w(P_wqkv, wh, (uint)((1 * 2 * KT + ct * KT + k3) * 256));
 #endif
                 }
                 v8f aq[G], ak[G];
@@ -451,7 +451,7 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #if KB_BASE_FORM
                 wv[k4] = kb_weight128(wb_wqkv, wh + (uint)(((QKV - 1) * 2 * KT + ct * KT + k4) * 512));
 #else
-                wv[k4] = wgk_ld8(P_wqkv, wh + (uint)(((QKV - 1) * 2 * KT + ct * KT + k4) * 256));
+                wv[k4] = wgk_ld8w(P_wqkv, wh, (uint)(((QKV - 1) * 2 * KT + ct * KT + k4) * 256));
 #endif
             v8f av[G];
             [unroll] for (int g = 0; g < G; ++g) av[g] = wgk_zero8f();
@@ -527,7 +527,7 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #if KB_BASE_FORM
                     wo[c1][o2] = kb_weight128(wb_wo, (uint)((o2 * DT + 2 * hd + c1) * 512));
 #else
-                    wo[c1][o2] = wgk_ld8(P_wo, (uint)((o2 * DT + 2 * hd + c1) * 256) + lane * 8u);
+                    wo[c1][o2] = wgk_ld8w(P_wo, (uint)(2 * hd) * 256u + lane * 8u, (uint)((o2 * DT + c1) * 256));
 #endif
         [unroll] for (int ct = 0; ct < 2; ++ct) {
             if (KB_GRPLATE)
@@ -535,7 +535,7 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #if KB_BASE_FORM
                     wo[ct][o2] = kb_weight128(wb_wo, (uint)((o2 * DT + 2 * hd + ct) * 512));
 #else
-                    wo[ct][o2] = wgk_ld8(P_wo, (uint)((o2 * DT + 2 * hd + ct) * 256) + lane * 8u);
+                    wo[ct][o2] = wgk_ld8w(P_wo, (uint)(2 * hd) * 256u + lane * 8u, (uint)((o2 * DT + ct) * 256));
 #endif
             [unroll] for (int ot = 0; ot < KT; ++ot)
                 [unroll] for (int g = 0; g < G; ++g) yacc[g][ot] = wgk_mma(wo[ct][ot], z[g][ct], yacc[g][ot]);
@@ -546,7 +546,7 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
     uint4 x1[G][C / 16], a[G][C / 16];
     {
         uint4 g2v[C / 16], xin[G][C / 16];
-        [unroll] for (int k5 = 0; k5 < KT; ++k5) g2v[k5] = wgk_ld8(P_g2, (uint)(16 * k5 + 8 * hh));
+        [unroll] for (int k5 = 0; k5 < KT; ++k5) g2v[k5] = wgk_ld8w(P_g2, 8u * (uint)hh, (uint)(16 * k5));
         [unroll] for (int kt = 0; kt < KT; ++kt)
             [unroll] for (int g = 0; g < G; ++g) {
                 if (XG)
@@ -581,7 +581,7 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
     {
 #if !KB_BIAS32
         uint4 b2v[C / 16];
-        [unroll] for (int o3 = 0; o3 < KT; ++o3) b2v[o3] = wgk_ld8(P_b2, (uint)(16 * o3 + 8 * hh));
+        [unroll] for (int o3 = 0; o3 < KT; ++o3) b2v[o3] = wgk_ld8w(P_b2, 8u * (uint)hh, (uint)(16 * o3));
 #endif
         [unroll] for (int ot = 0; ot < KT; ++ot) {
 #if KB_BIAS32
@@ -597,12 +597,12 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #if KB_BIAS32
         const v8f b0 = kb_bias32(kb_b32base, OFF_B1 + 16 * ht);
 #else
-        const uint4 b1v = wgk_ld8(P_b1, (uint)(16 * ht + 8 * hh));
+        const uint4 b1v = wgk_ld8w(P_b1, (uint)(16 * ht) + 8u * (uint)hh, 0u);
 #endif
 #if KB_BASE_FORM
         [unroll] for (int k6 = 0; k6 < KT; ++k6) w1t[k6] = kb_weight128(wb_w1, (uint)((ht * KT + k6) * 512));
 #else
-        [unroll] for (int k6 = 0; k6 < KT; ++k6) w1t[k6] = wgk_ld8(P_w1, (uint)((ht * KT + k6) * 256) + lane * 8u);
+        [unroll] for (int k6 = 0; k6 < KT; ++k6) w1t[k6] = wgk_ld8w(P_w1, (uint)(ht * KT) * 256u + lane * 8u, (uint)(k6 * 256));
 #endif
 #ifndef KB_W2LATE
 #define KB_W2LATE 0
@@ -611,7 +611,7 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #if KB_BASE_FORM
             [unroll] for (int o4 = 0; o4 < KT; ++o4) w2t[o4] = kb_weight128(wb_w2, (uint)((ht * KT + o4) * 512));
 #else
-            [unroll] for (int o4 = 0; o4 < KT; ++o4) w2t[o4] = wgk_ld8(P_w2, (uint)((ht * KT + o4) * 256) + lane * 8u);
+            [unroll] for (int o4 = 0; o4 < KT; ++o4) w2t[o4] = wgk_ld8w(P_w2, (uint)(ht * KT) * 256u + lane * 8u, (uint)(o4 * 256));
 #endif
         v8f p[G];
 #if !KB_BIAS32
@@ -629,14 +629,14 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #if KB_BASE_FORM
             [unroll] for (int o4 = 0; o4 < KT; ++o4) w2t[o4] = kb_weight128(wb_w2, (uint)((ht * KT + o4) * 512));
 #else
-            [unroll] for (int o4 = 0; o4 < KT; ++o4) w2t[o4] = wgk_ld8(P_w2, (uint)((ht * KT + o4) * 256) + lane * 8u);
+            [unroll] for (int o4 = 0; o4 < KT; ++o4) w2t[o4] = wgk_ld8w(P_w2, (uint)(ht * KT) * 256u + lane * 8u, (uint)(o4 * 256));
 #endif
         [unroll] for (int ot = 0; ot < KT; ++ot) {
             if (KB_W2LATE && KB_W2SEQ)
 #if KB_BASE_FORM
                 w2t[ot] = kb_weight128(wb_w2, (uint)((ht * KT + ot) * 512));
 #else
-                w2t[ot] = wgk_ld8(P_w2, (uint)((ht * KT + ot) * 256) + lane * 8u);
+                w2t[ot] = wgk_ld8w(P_w2, (uint)(ht * KT) * 256u + lane * 8u, (uint)(ot * 256));
 #endif
             [unroll] for (int g = 0; g < G; ++g) acc[g][ot] = wgk_mma(w2t[ot], hv[g], acc[g][ot]);
         }
@@ -673,7 +673,7 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #if KB_BIAS32
             const v8f b0 = kb_bias32(kb_b32base, OFF_BZ + 16 * tt);
 #else
-            const v8f b0 = wgk_widen8(wgk_ld8(P_bz, (uint)(16 * tt + 8 * hh)));
+            const v8f b0 = wgk_widen8(wgk_ld8w(P_bz, (uint)(16 * tt) + 8u * (uint)hh, 0u));
 #endif
             [unroll] for (int g = 0; g < G; ++g) m[g] = b0;
             const int MST = KB_MERGE_ROLL ? KB_MERGE_STEP : 4;
@@ -690,7 +690,11 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #if KB_BASE_FORM
                     wm[i] = kb_weight128(wb_wz, (uint)((tt * KTM + kt) * 512));
 #else
-                    wm[i] = wgk_ld8(P_wz, (uint)((tt * KTM + kt) * 256) + lane * 8u);
+#if KB_MERGE_ROLL
+                    wm[i] = wgk_ld8w(P_wz, (uint)((tt * KTM + kt) * 256) + lane * 8u, 0u);   // kt is a loop variable here
+#else
+                    wm[i] = wgk_ld8w(P_wz, (uint)(tt * KTM) * 256u + lane * 8u, (uint)(kt * 256));
+#endif
 #endif
                     [unroll] for (int g = 0; g < G; ++g) xm[g][i] = kb_ldl(lds_x + (uint)(g * XH + ft * C + c0 + 8 * hh));
                 }
@@ -725,14 +729,14 @@ void k_block(uint hidden, uint blk, uint bias32 = 0u, uint compact_head = 0u)
 #if KB_BIAS32
             bhd[o6] = kb_bias32(kb_b32base, OFF_BZ + 16 * o6);
 #else
-            bhd[o6] = wgk_ld8(P_bz, (uint)(16 * o6 + 8 * hh));
+            bhd[o6] = wgk_ld8w(P_bz, 8u * (uint)hh, (uint)(16 * o6));
 #endif
 #if KB_BASE_FORM
             [unroll] for (int k8 = 0; k8 < KT; ++k8)
                 whd[o6][k8] = kb_weight128(wb_wz, (uint)((o6 * KT + k8) * 512));
 #else
             [unroll] for (int k8 = 0; k8 < KT; ++k8)
-                whd[o6][k8] = wgk_ld8(KB_BIAS32 ? compact_head : P_wz, (uint)((o6 * KT + k8) * 256) + lane * 8u);
+                whd[o6][k8] = wgk_ld8w(KB_BIAS32 ? compact_head : P_wz, lane * 8u, (uint)((o6 * KT + k8) * 256));
 #endif
         }
         [unroll] for (int ot = 0; ot < NT; ++ot) {
