@@ -133,9 +133,9 @@ uint ko_f2h(float x) { return wg_ags_call(0x1cu, 0u, 1u, asuint(x) ^ ko_z, 0u); 
 uint ko_f2h(float x) { return wg_f2h(x); }
 #endif
 half kh_round(float x) { return asfloat16((uint16_t)ko_f2h(x)); }
-// 6.7: in the KO_APPROX forms only, a linear RGB value on its way into an FP16 target saturates at the largest finite
-// FP16 value, as model M's framebuffer_half (clean/kernels/post.hip). Without it, a finite colour of 65520 or more is
-// stored as infinity. NaN passes through. The exact forms keep FP16 overflow to infinity, as HIP's ko_pixel does.
+// In the KO_APPROX forms only, a linear RGB value on its way into an FP16 target saturates at the largest finite FP16
+// value, as model M's framebuffer_half (clean/kernels/post.hip). Without it, a finite colour of 65520 or more is stored
+// as infinity. NaN passes through. The exact forms keep FP16 overflow to infinity, as HIP's ko_pixel does.
 float ko_fb(float v)
 {
 #if KO_APPROX
